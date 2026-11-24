@@ -32,9 +32,15 @@ MODEL = os.environ["MODEL_NAME"]
 # DeepSeek-V4, high for the others (Gemini refuses max). REASONING_EFFORT
 # overrides it.
 MAX_EFFORT_MODELS = ("claude", "glm", "gpt-6", "deepseek-v4")
+# Gemma and Llama have no reasoning levels: sending one gets HTTP 400
+# ("Thinking budget is not supported"), so it is left out for them.
+# REASONING_EFFORT=off also leaves it out.
+NO_EFFORT_MODELS = ("gemma", "llama")
 EFFORT = os.environ.get("REASONING_EFFORT") or (
-    "max" if any(m in MODEL.lower() for m in MAX_EFFORT_MODELS) else "high"
+    "off" if any(m in MODEL.lower() for m in NO_EFFORT_MODELS)
+    else "max" if any(m in MODEL.lower() for m in MAX_EFFORT_MODELS) else "high"
 )
+EFFORT_ARGS = {} if EFFORT == "off" else {"reasoning_effort": EFFORT}
 WRAP_UP_SEC = 240  # ask for the summary this long before the time limit
 WRAP_UP = {
     "role": "user",
@@ -306,7 +312,7 @@ async def solve(session):
               messages=marked(messages),
               tools=TOOLS,
               tool_choice="none" if wrap_up else "auto",
-              reasoning_effort=EFFORT,
+              **EFFORT_ARGS,
               max_completion_tokens=MAX_OUTPUT_TOKENS,
           ),
           None if left is None or wrap_up else left - WRAP_UP_SEC,
