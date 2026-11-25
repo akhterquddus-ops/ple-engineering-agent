@@ -17,9 +17,18 @@ checks the deliverables itself, inside the task container:
 If problems remain and enough time is left, the model gets the findings and is
 asked to continue. Nothing here is specific to a task: paths and file names come
 from the instruction text.
+
+V2 - context compaction. A long task outgrows the model's context window
+(64k tokens for the local Gemma). `minimal` only cuts long tool results after
+an overflow error; most of the history, though, is the agent's own tool-call
+arguments (whole scripts and files it wrote) and its reasoning. Once a reply's
+prompt passes COMPACT_AT_TOKENS, older messages are shortened: long tool
+outputs, long arguments of old tool calls (the files are still on disk) and old
+reasoning text. The newest KEEP_RECENT messages stay intact.
 """
 
 import json
+import os
 import re
 import shlex
 
@@ -161,3 +170,51 @@ def gate_message(problems, minutes_left):
 
 MAX_GATES = 8  # times the gate may send the model back in one run
 GATE_MIN_LEFT_SEC = 900  # below 15 minutes left, accept "done" without checking
+
+
+# V2 - context compaction
+COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "44000"))
+KEEP_RECENT = 8
+_NOTE_TOOL = "\n[... older tool output removed to save context; run the tool again if you need it]"
+
+
+def compact(messages, model, keep=KEEP_RECENT):
+  """Shortens old messages in place; returns how many were changed.
+
+  Keeps the system prompt, the task and the newest `keep` messages. For Gemini
+  and Claude, reasoning fields are left alone (they carry signatures).
+  """
+  keep_reasoning = any(m in model.lower() for m in ("gemini", "claude"))
+  changed = 0
+  for m in messages[2:max(2, len(messages) - keep)]:
+    if m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > 1200:
+      m["content"] = m["content"][:600] + _NOTE_TOOL
+      changed += 1
+    if m.get("role") != "assistant":
+      continue
+    hit = False
+    for call in m.get("tool_calls") or []:
+      fn = call.get("function", {})
+      args = fn.get("arguments") or ""
+      if len(args) <= 1500:
+        continue
+      try:
+        data = json.loads(args)
+      except ValueError:
+        continue
+      if not isinstance(data, dict):
+        continue
+      for k, v in data.items():
+        if isinstance(v, str) and len(v) > 800:
+          data[k] = v[:400] + f"\n[... {len(v) - 400} characters removed from the history; the file on disk is unchanged]"
+      fn["arguments"] = json.dumps(data)
+      hit = True
+    if isinstance(m.get("content"), str) and len(m["content"]) > 3000:
+      m["content"] = m["content"][:1500] + "\n[... rest of this older message removed to save context]"
+      hit = True
+    if not keep_reasoning:
+      for k in ("reasoning_content", "thinking_blocks"):
+        if m.pop(k, None) is not None:
+          hit = True
+    changed += hit
+  return changed

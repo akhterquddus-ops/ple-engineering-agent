@@ -239,6 +239,11 @@ async def recover(session, messages, exc, waits, until):
   """
   status = getattr(exc, "status_code", None)  # None: no HTTP answer
   if status == 400 and CONTEXT_FULL.search(str(exc)):
+    # V2: compact older history first (keep only the 4 newest messages whole).
+    n = harness.compact(messages, MODEL, keep=4)
+    if n:
+      await session.log(f"V2 compaction on context overflow: {n} messages")
+      return True
     return await shorten(session, messages)
   wait = next(waits, None)
   if wait is None or not (
@@ -334,6 +339,14 @@ async def solve(session):
           reply.usage.completion_tokens,
           getattr(details, "cached_tokens", 0) or 0,
       )
+      # V2: shorten older history before the context window fills up.
+      if (reply.usage.prompt_tokens or 0) > harness.COMPACT_AT_TOKENS:
+        n = harness.compact(messages, MODEL)
+        if n:
+          await session.log(
+              f"V2 compaction: shortened {n} older messages at"
+              f" {reply.usage.prompt_tokens} prompt tokens"
+          )
     message, cut = (
         reply.choices[0].message,
         reply.choices[0].finish_reason == "length",
