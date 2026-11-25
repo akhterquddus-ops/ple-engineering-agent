@@ -24,6 +24,7 @@ import json
 import os
 import re
 
+import harness
 import openai
 import taskbridge
 
@@ -300,6 +301,7 @@ async def solve(session):
   ]
   # head: the start of an answer cut off at the output limit
   nudges, head, waits = 0, "", iter(RETRY_WAITS)
+  gates = 0  # V1: times the completion gate sent the model back
   while True:
     left = session.time_left()  # None when the task has no time limit
     wrap_up = left is not None and left < WRAP_UP_SEC
@@ -346,6 +348,19 @@ async def solve(session):
     turn = message.model_dump(exclude_none=True)
     if wrap_up or not message.tool_calls:
       if wrap_up or (message.content and not cut) or nudges == MAX_NUDGES:
+        # V1 completion gate: check the deliverables before accepting "done".
+        if (not wrap_up and gates < harness.MAX_GATES
+            and (left is None or left > harness.GATE_MIN_LEFT_SEC)):
+          problems = await harness.check_deliverables(session, session.instruction)
+          if problems:
+            gates += 1
+            await session.log(f"completion gate {gates}: {len(problems)} problem(s)")
+            if message.content:
+              messages.append(turn)
+            minutes = None if left is None else int(session.time_left() // 60)
+            messages.append({"role": "user", "content": harness.gate_message(problems, minutes)})
+            nudges, head = 0, ""
+            continue
         return session.final_message
       nudges, head = nudges + 1, text
       if message.content:  # cut off at the output limit

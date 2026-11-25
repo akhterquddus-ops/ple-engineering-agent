@@ -4,7 +4,7 @@ An open-source agent harness for Kaggle's
 [Agent Harness on Physical-Engineering's Last Exam (PLE)](https://www.kaggle.com/competitions/physical-engineerings-last-exam)
 competition, built by a power-utility engineer.
 
-**Status (25 Nov 2026):** baseline. The harness is Google's `minimal` sample plus one fix; improvements are
+**Status (25 Nov 2026):** V1. The harness is Google's `minimal` sample plus one fix; improvements are
 added one at a time and measured on the PLE dev tasks.
 
 ## Model setup used for development
@@ -20,6 +20,7 @@ added one at a time and measured on the PLE dev tasks.
 | Version | Change | Why |
 |---|---|---|
 | B0 | Do not send `reasoning_effort` to Gemma/Llama models | Gemma has no reasoning levels; the request failed with HTTP 400 |
+| V1 | Completion gate (`harness.py`): before accepting "done", check the deliverables named in the instruction (exists at the exact path, expected files present, no empty sheets / placeholder values / stub reports) and send the model back while time remains | B0: the model stopped after ~40 of 360 minutes with a placeholder or misplaced deliverable |
 
 ## Credits
 
