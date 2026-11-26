@@ -25,6 +25,13 @@ arguments (whole scripts and files it wrote) and its reasoning. Once a reply's
 prompt passes COMPACT_AT_TOKENS, older messages are shortened: long tool
 outputs, long arguments of old tool calls (the files are still on disk) and old
 reasoning text. The newest KEEP_RECENT messages stay intact.
+
+V4 - MCP tools. Some tasks serve project applications (documents,
+spreadsheets, email, CAD) as MCP servers; `minimal` cannot call them. MCPTools
+connects to every server the task lists, and offers its tools to the model:
+directly as functions when the set is small, otherwise through `mcp_find` /
+`mcp_call` with a catalog of tool names in the system prompt. Adapted from
+Google's `custom-openai` sample (google-research/ple, Apache-2.0).
 """
 
 import json
@@ -218,3 +225,110 @@ def compact(messages, model, keep=KEEP_RECENT):
           hit = True
     changed += hit
   return changed
+
+
+# V4 - MCP tools (adapted from google-research/ple sample_submissions/custom-openai, Apache-2.0)
+DIRECT_MCP_CHARS = 12_000  # small context window: larger tool sets go through mcp_find/mcp_call
+MCP_RESULT_CHARS = 20_000
+
+
+def _fn(name, description, parameters):
+  return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
+
+
+_MCP_META = [
+    _fn("mcp_find", "Show the description and parameters of the task's own application tools that match a query.",
+        {"type": "object", "properties": {"query": {"type": "string", "description": "A tool name, or words describing what you need."}}, "required": ["query"]}),
+    _fn("mcp_call", "Run one of the task's own application tools (call mcp_find first to see its parameters).",
+        {"type": "object", "properties": {"tool": {"type": "string", "description": "The tool's name as listed."}, "arguments": {"type": "object"}}, "required": ["tool", "arguments"]}),
+]
+
+
+class MCPTools:
+  """The task's MCP servers, offered to the model as tools."""
+
+  def __init__(self, session):
+    self.session = session
+    self.tools = {}  # function name -> (client, tool definition)
+    self.functions = []  # OpenAI function definitions to add
+    self.catalog_mode = False
+
+  async def connect(self):
+    """Connects to every MCP server of the task; returns text for the system prompt."""
+    import taskbridge  # the sample's protocol module, next to serve.py
+    for spec in getattr(self.session, "mcp_servers", None) or []:
+      client = taskbridge.MCPClient(self.session, spec["url"], client="akhtar-ple")
+      try:
+        await client.initialize()
+        found = await client.list_tools()
+      except Exception as exc:  # a broken server must not stop the run
+        await self.session.log(f"V4: MCP server {spec.get('name')} unavailable: {exc}")
+        continue
+      for t in found:
+        base = re.sub(r"[^A-Za-z0-9_-]", "_", f"{spec.get('name', 'mcp')}__{t['name']}")[:64]
+        name, n = base, 1
+        while name in self.tools:
+          n += 1
+          name = f"{base[:63 - len(str(n))]}_{n}"
+        self.tools[name] = (client, t)
+      await self.session.log(f"V4: MCP server {spec.get('name')}: {len(found)} tools")
+    if not self.tools:
+      return ""
+    direct = [
+        _fn(name, (t.get("description") or t["name"])[:1024],
+            {k: v for k, v in (t.get("inputSchema") or {}).items() if k != "$schema"} or {"type": "object", "properties": {}})
+        for name, (_, t) in self.tools.items()
+    ]
+    if len(json.dumps(direct)) <= DIRECT_MCP_CHARS:
+      self.functions = direct
+      return ("\n\nThe task also offers its own application tools (the functions named <server>__<tool>). "
+              "Project documents, spreadsheets, email or drawings may only be reachable through them: use them.")
+    self.catalog_mode, self.functions = True, list(_MCP_META)
+    return ("\n\nThe task also offers its own application tools. Project documents, spreadsheets, email or drawings may "
+            "only be reachable through them: use them. Call mcp_find to see a tool's parameters, then mcp_call to run it. "
+            "Tools: " + ", ".join(self.tools))
+
+  def handles(self, name):
+    return name in self.tools or (self.catalog_mode and name in ("mcp_find", "mcp_call"))
+
+  def find(self, query):
+    words = [w for w in re.split(r"[^a-z0-9]+", (query or "").lower()) if w]
+    def score(item):
+      name, (_, t) = item
+      text = f"{name} {t.get('description') or ''}".lower()
+      return (query == name) * 100 + sum(w in name.lower() for w in words) * 3 + sum(w in text for w in words)
+    best = [it for it in sorted(self.tools.items(), key=score, reverse=True)[:8] if score(it) > 0]
+    if not best:
+      return f"no tool matches {query!r}; the names are listed in the system prompt"
+    return "\n\n".join(f"{n}: {(t.get('description') or '')[:400]}\nparameters: {json.dumps(t.get('inputSchema') or {})}"
+                        for n, (_, t) in best)[:MCP_RESULT_CHARS]
+
+  async def call(self, name, args):
+    """Runs a tool call the model made; returns text for the conversation."""
+    try:
+      if name == "mcp_find":
+        return self.find(str(args.get("query", "")))
+      if name == "mcp_call":
+        name, args = str(args.get("tool", "")), args.get("arguments") or {}
+        if name not in self.tools:
+          return f"error: there is no task tool named {name!r}; call mcp_find"
+      client, t = self.tools[name]
+      result = await client.call_tool(t["name"], args if isinstance(args, dict) else {})
+    except Exception as exc:
+      return f"error: {type(exc).__name__}: {exc}"
+    parts = []
+    for item in result.get("content") if isinstance(result.get("content"), list) else []:
+      kind = item.get("type") if isinstance(item, dict) else None
+      if kind == "text":
+        parts.append(str(item.get("text", "")))
+      elif kind in ("resource", "resource_link"):
+        parts.append(json.dumps(item)[:MCP_RESULT_CHARS])
+      else:
+        parts.append(f"[{kind or 'unknown'} content not shown]")
+    if not parts and result.get("structuredContent") is not None:
+      parts.append(json.dumps(result["structuredContent"]))
+    text = "\n".join(parts) or "(no content)"
+    if len(text) > MCP_RESULT_CHARS:
+      half = MCP_RESULT_CHARS // 2
+      text = f"{text[:half]}\n[... {len(text) - MCP_RESULT_CHARS} characters cut ...]\n{text[-half:]}"
+    return f"error: {text}" if result.get("isError") else text

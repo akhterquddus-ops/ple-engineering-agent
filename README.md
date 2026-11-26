@@ -4,7 +4,7 @@ An open-source agent harness for Kaggle's
 [Agent Harness on Physical-Engineering's Last Exam (PLE)](https://www.kaggle.com/competitions/physical-engineerings-last-exam)
 competition, built by a power-utility engineer.
 
-**Status (26 Nov 2026):** V2. The harness is Google's `minimal` sample plus one fix; improvements are
+**Status (26 Nov 2026):** V4. The harness is Google's `minimal` sample plus one fix; improvements are
 added one at a time and measured on the PLE dev tasks.
 
 ## Model setup used for development
@@ -22,11 +22,13 @@ added one at a time and measured on the PLE dev tasks.
 | B0 | Do not send `reasoning_effort` to Gemma/Llama models | Gemma has no reasoning levels; the request failed with HTTP 400 |
 | V1 | Completion gate (`harness.py`): before accepting "done", check the deliverables named in the instruction (exists at the exact path, expected files present, no empty sheets / placeholder values / stub reports) and send the model back while time remains | B0: the model stopped after ~40 of 360 minutes with a placeholder or misplaced deliverable |
 | V2 | Context compaction (`harness.py`): once a prompt passes 44k tokens, shorten older tool outputs, old tool-call arguments (files already on disk) and old reasoning; on an overflow error compact first | V1: the structural task died on a 65,580-token request; `minimal` only cuts long tool *results*, but most history was the agent's own file-writing arguments |
+| V4 | MCP tools (`harness.py`, adapted from Google's `custom-openai` sample): connect to the task's MCP servers (documents, spreadsheets, email, CAD) and offer their tools - directly when small, otherwise via `mcp_find`/`mcp_call` with a name catalog | `minimal` has no MCP client; 13 of 29 dev tasks keep project data in task applications |
 
 ## Credits
 
 This harness starts from `sample_submissions/minimal` in
 [google-research/ple](https://github.com/google-research/ple) (Apache License 2.0, Copyright Google LLC).
+The MCP client in `harness.py` (V4) is adapted from `sample_submissions/custom-openai` in the same repository (Apache License 2.0).
 The PLE benchmark: Han et al., *PLE: Physical-Engineering's Last Exam*, 2026, arXiv:2610.30537.
 
 ## License

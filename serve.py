@@ -300,8 +300,11 @@ async def solve(session):
   Returns:
     The final summary message from the model.
   """
+  mcp = harness.MCPTools(session)  # V4: the task's MCP servers as tools
+  mcp_note = await mcp.connect()
+  tools = TOOLS + mcp.functions
   messages = [
-      {"role": "system", "content": SYSTEM.format(workdir=session.workdir)},
+      {"role": "system", "content": SYSTEM.format(workdir=session.workdir) + mcp_note},
       {"role": "user", "content": session.instruction},
   ]
   # head: the start of an answer cut off at the output limit
@@ -317,7 +320,7 @@ async def solve(session):
           client.chat.completions.create(
               model=MODEL,
               messages=marked(messages),
-              tools=TOOLS,
+              tools=tools,
               tool_choice="none" if wrap_up else "auto",
               **EFFORT_ARGS,
               max_completion_tokens=MAX_OUTPUT_TOKENS,
@@ -393,7 +396,19 @@ async def solve(session):
       await session.log(
           f"{call['function']['name']} {call['function']['arguments'][:200]}"
       )
-      content = await run_tool(session, call["function"])
+      fn = call["function"]
+      if mcp.handles(fn["name"]):  # V4
+        try:
+          margs = json.loads(fn["arguments"] or "{}")
+        except ValueError:
+          margs = None
+        if isinstance(margs, dict):
+          content = await mcp.call(fn["name"], margs)
+        else:
+          fn["arguments"] = "{}"
+          content = "error: the arguments are not a JSON object; send the call again"
+      else:
+        content = await run_tool(session, fn)
       messages.append(
           {"role": "tool", "tool_call_id": call["id"], "content": content}
       )
