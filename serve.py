@@ -304,7 +304,8 @@ async def solve(session):
   mcp_note = await mcp.connect()
   tools = TOOLS + mcp.functions
   messages = [
-      {"role": "system", "content": SYSTEM.format(workdir=session.workdir) + mcp_note},
+      {"role": "system", "content": SYSTEM.format(workdir=session.workdir) + mcp_note
+       + harness.register_note(session.instruction)},  # V3
       {"role": "user", "content": session.instruction},
   ]
   # head: the start of an answer cut off at the output limit
@@ -343,7 +344,7 @@ async def solve(session):
           getattr(details, "cached_tokens", 0) or 0,
       )
       # V2: shorten older history before the context window fills up.
-      if (reply.usage.prompt_tokens or 0) > harness.COMPACT_AT_TOKENS:
+      if harness.should_compact(reply.usage.prompt_tokens or 0):  # V5: with cooldown
         n = harness.compact(messages, MODEL)
         if n:
           await session.log(

@@ -4,7 +4,7 @@ An open-source agent harness for Kaggle's
 [Agent Harness on Physical-Engineering's Last Exam (PLE)](https://www.kaggle.com/competitions/physical-engineerings-last-exam)
 competition, built by a power-utility engineer.
 
-**Status (26 Nov 2026):** V4. The harness is Google's `minimal` sample plus one fix; improvements are
+**Status (2 Dec 2026):** V5. The harness is Google's `minimal` sample plus one fix; improvements are
 added one at a time and measured on the PLE dev tasks.
 
 ## Model setup used for development
@@ -23,6 +23,8 @@ added one at a time and measured on the PLE dev tasks.
 | V1 | Completion gate (`harness.py`): before accepting "done", check the deliverables named in the instruction (exists at the exact path, expected files present, no empty sheets / placeholder values / stub reports) and send the model back while time remains | B0: the model stopped after ~40 of 360 minutes with a placeholder or misplaced deliverable |
 | V2 | Context compaction (`harness.py`): once a prompt passes 44k tokens, shorten older tool outputs, old tool-call arguments (files already on disk) and old reasoning; on an overflow error compact first | V1: the structural task died on a 65,580-token request; `minimal` only cuts long tool *results*, but most history was the agent's own file-writing arguments |
 | V4 | MCP tools (`harness.py`, adapted from Google's `custom-openai` sample): connect to the task's MCP servers (documents, spreadsheets, email, CAD) and offer their tools - directly when small, otherwise via `mcp_find`/`mcp_call` with a name catalog | `minimal` has no MCP client; 13 of 29 dev tasks keep project data in task applications |
+| V5 | Sharper gate: read `.docx` text, count CSV rows, flag zip files stored under workspace folders; compaction cooldown (compact again only after +8k tokens) | Electrical runs: 6 spec `.docx` stubs (~170 characters each) and a zip with full folder paths both scored 0 without the gate noticing; one task compacted 79 times |
+| V3 | Register discipline: when the instruction asks for a requirements register, remind the model to file one row per applied requirement citing the document and clause it read; the gate counts register rows | Graders forfeit hard-constraint credit when the governing clause is not registered; runs filed 1-5 rows |
 
 ## Credits
 

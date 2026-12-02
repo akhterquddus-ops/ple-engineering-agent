@@ -32,6 +32,19 @@ connects to every server the task lists, and offers its tools to the model:
 directly as functions when the set is small, otherwise through `mcp_find` /
 `mcp_call` with a catalog of tool names in the system prompt. Adapted from
 Google's `custom-openai` sample (google-research/ple, Apache-2.0).
+
+V5 - sharper gate and calmer compaction. The V1 gate missed two zero scores:
+near-empty .docx files (still > 2 KB on disk) and a zip whose files were stored
+under full folder paths. The gate now reads .docx text, counts CSV rows and
+flags zip members stored under workspace folders. Compaction now waits until
+the prompt has grown COMPACT_COOLDOWN_TOKENS past the last compaction (V2
+compacted up to 79 times in one task, re-reading the prompt each time).
+
+V3 - register discipline. Graders that score a requirements register only
+count a family when its governing clause is registered. When the instruction
+asks for a register, the model is reminded to file one row per requirement it
+applies, citing the document and clause it actually read, and the gate counts
+the rows.
 """
 
 import json
@@ -89,6 +102,8 @@ def workbook(name, data):
         rows = [r for r in ws.iter_rows(min_row=2, values_only=True) if any(c not in (None, "") for c in r)]
         if not rows:
             out.append(f"- {name} / sheet '{ws.title}': no data rows"); continue
+        if "register" in ws.title.lower() and len(rows) < 10:
+            out.append(f"- {name} / sheet '{ws.title}': a register with only {len(rows)} row(s); file one row per requirement you applied")
         ph = sum(1 for r in rows for c in r if isinstance(c, str) and c.strip().lower() in PLACEHOLDERS)
         if ph:
             out.append(f"- {name} / sheet '{ws.title}': {ph} placeholder cell(s) such as 'TBD' or 'Clause'")
@@ -101,10 +116,27 @@ def workbook(name, data):
                     same += 1
             if same:
                 out.append(f"- {name} / sheet '{ws.title}': {same} column(s) hold the same number in every row (provisional values?)")
+def docx_text(name, data):
+    import re as _re
+    try:
+        xml = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8", "replace")
+    except Exception as e:
+        out.append(f"- {name}: not a valid .docx ({e})"); return
+    text = " ".join(_re.findall(r"<w:t[^>]*>([^<]*)</w:t>", xml))
+    if len(text) < 1500:
+        out.append(f"- {name}: only {len(text)} characters of text - a stub, not a finished document")
+def csv_rows(name, data):
+    lines = [l for l in data.decode("utf-8", "replace").splitlines() if l.strip()]
+    if len(lines) < 4:
+        out.append(f"- {name}: only {max(len(lines) - 1, 0)} data row(s) - nearly empty")
+    if "register" in name.lower() and len(lines) - 1 < 10:
+        out.append(f"- {name}: a register with only {max(len(lines) - 1, 0)} row(s); file one row per requirement you applied")
 def inspect(name, data):
     low = name.lower()
     if low.endswith((".xlsx", ".xlsm")): workbook(name, data)
-    elif low.endswith((".md", ".txt", ".docx", ".pdf")): report_text(name, data)
+    elif low.endswith(".docx"): docx_text(name, data)
+    elif low.endswith(".csv"): csv_rows(name, data)
+    elif low.endswith((".md", ".txt", ".pdf")): report_text(name, data)
 present = set()
 for path in spec["paths"]:
     if not os.path.exists(path):
@@ -120,6 +152,11 @@ for path in spec["paths"]:
             z = zipfile.ZipFile(path)
         except Exception as e:
             out.append(f"- {path}: not a valid zip ({e})"); continue
+        nested = [i.filename for i in z.infolist() if not i.is_dir()
+                  and (i.filename.startswith(("/", "filesystem/", "app/")) or "/output/" in "/" + i.filename)]
+        if nested:
+            out.append(f"- {path}: {len(nested)} file(s) are stored under workspace folders (e.g. {nested[0]}); "
+                       "put files at the zip root, or only under the folders the instruction names")
         for info in z.infolist():
             if info.is_dir(): continue
             present.add(os.path.basename(info.filename))
@@ -181,6 +218,30 @@ GATE_MIN_LEFT_SEC = 900  # below 15 minutes left, accept "done" without checking
 
 # V2 - context compaction
 COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "44000"))
+COMPACT_COOLDOWN_TOKENS = 8000  # V5: compact again only after the prompt grew this much
+_last_compact = {"at": None}
+
+
+def should_compact(prompt_tokens):
+  """V5: True when the prompt is over the threshold and has grown since the last compaction."""
+  last = _last_compact["at"]
+  if prompt_tokens <= COMPACT_AT_TOKENS or (last is not None and prompt_tokens < last + COMPACT_COOLDOWN_TOKENS):
+    return False
+  _last_compact["at"] = prompt_tokens
+  return True
+
+
+REGISTER_NOTE = (
+    "\n\nThis task's deliverable includes a register of requirements, and the grader only credits work whose "
+    "governing clause is registered. As you apply each requirement, add one row citing the exact document "
+    "(with its revision) and clause or table you actually read, with the value it sets. Cite only what you read: "
+    "wrong citations lower the register's precision, and below the grader's floor the whole register is voided."
+)
+
+
+def register_note(instruction):
+  """V3: extra system-prompt text when the instruction asks for a register."""
+  return REGISTER_NOTE if re.search(r"\bregister\b", instruction or "", re.I) else ""
 KEEP_RECENT = 8
 _NOTE_TOOL = "\n[... older tool output removed to save context; run the tool again if you need it]"
 
