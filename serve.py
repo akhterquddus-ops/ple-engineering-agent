@@ -410,6 +410,7 @@ async def solve(session):
           content = "error: the arguments are not a JSON object; send the call again"
       else:
         content = await run_tool(session, fn)
+      content += harness.loop_note(fn)  # V6: edit-loop detector, random-number warning
       messages.append(
           {"role": "tool", "tool_call_id": call["id"], "content": content}
       )

@@ -40,6 +40,19 @@ flags zip members stored under workspace folders. Compaction now waits until
 the prompt has grown COMPACT_COOLDOWN_TOKENS past the last compaction (V2
 compacted up to 79 times in one task, re-reading the prompt each time).
 
+V6 - checks a weak model cannot game. With V5, Gemma met the gate's counting
+checks instead of the task: it filled coordinates with `random` numbers to
+pass the "constant column" check, padded specifications with boilerplate to
+pass the length check, and rewrote one generator script for hours. Scores
+fell (mv 0.076 -> 0, a 6-h timeout). V6 keeps only checks with an objective
+answer - missing, unreadable or misplaced files, zip layout, literal
+placeholder/dummy text, sheets and columns the instruction names - and asks
+the model to check its files against the instruction's own format rules. It
+adds a standing "never invent or randomise a value" rule, an edit-loop
+detector (the same file written three times without running anything) and a
+warning when a script uses random numbers. Compaction keeps fewer recent
+messages whole once the prompt is large.
+
 V3 - register discipline. Graders that score a requirements register only
 count a family when its governing clause is registered. When the instruction
 asks for a register, the model is reminded to file one row per requirement it
@@ -80,15 +93,36 @@ def expected_names(instruction):
   return names
 
 
+def required_sheets(instruction):
+  """V6: {sheet: [columns]} from a markdown table whose header names a sheet."""
+  sheets, in_table = {}, False
+  for line in (instruction or "").splitlines():
+    s = line.strip()
+    if not s.startswith("|"):
+      in_table = False
+      continue
+    cells = [c.strip() for c in s.strip("|").split("|")]
+    if cells and cells[0].lower() in ("sheet", "tab", "worksheet"):
+      in_table = True
+      continue
+    if in_table and len(cells) >= 2:
+      name = re.findall(r"`([^`]+)`", cells[0])
+      cols = re.findall(r"`([^`]+)`", " ".join(cells[1:]))
+      if name and cols:
+        sheets[name[0]] = cols
+  return sheets
+
+
 # Runs inside the task container (python3; openpyxl if installed).
 _INSPECT = r'''
 import json, os, sys, zipfile, io, glob
 spec = json.loads(sys.argv[1])
 PLACEHOLDERS = {"tbd", "todo", "placeholder", "clause", "xxx", "tba", "?", "...", "lorem ipsum", "n/a"}
+MARKERS = ("dummy", "placeholder", "lorem ipsum", "to be determined")  # V6: inside longer text too
 out = []
 def report_text(name, data):
-    if len(data) < 600:
-        out.append(f"- {name}: only {len(data)} bytes - a stub, not a report")
+    if len(data.strip()) < 100:  # V6: only a near-empty file is a defect; length is not quality
+        out.append(f"- {name}: nearly empty ({len(data)} bytes)")
 def workbook(name, data):
     try:
         import openpyxl
@@ -98,24 +132,28 @@ def workbook(name, data):
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True)
     except Exception as e:
         out.append(f"- {name}: cannot be opened as a workbook ({e})"); return
+    want = spec.get("sheets") or {}  # V6: sheets and columns the instruction names
+    have = {ws.title: ws for ws in wb.worksheets}
+    if want and name.lower().endswith(".xlsx"):
+        missing = [t for t in want if t not in have]
+        if missing and len(missing) < len(want):
+            out.append(f"- {name}: sheet(s) the instruction requires are missing: {', '.join(missing)}")
     for ws in wb.worksheets:
+        header = [str(c).strip() for c in next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ()) if c not in (None, "")]
+        cols = want.get(ws.title)
+        if cols:
+            absent = [c for c in cols if c not in header]
+            if absent:
+                out.append(f"- {name} / sheet '{ws.title}': row 1 lacks the column(s) the instruction names: {', '.join(absent)}")
         rows = [r for r in ws.iter_rows(min_row=2, values_only=True) if any(c not in (None, "") for c in r)]
         if not rows:
-            out.append(f"- {name} / sheet '{ws.title}': no data rows"); continue
-        if "register" in ws.title.lower() and len(rows) < 10:
-            out.append(f"- {name} / sheet '{ws.title}': a register with only {len(rows)} row(s); file one row per requirement you applied")
-        ph = sum(1 for r in rows for c in r if isinstance(c, str) and c.strip().lower() in PLACEHOLDERS)
+            if not any(w in ws.title.lower() for w in ("finding", "register", "note", "comment")):
+                out.append(f"- {name} / sheet '{ws.title}': no data rows")
+            continue
+        ph = sum(1 for r in rows for c in r if isinstance(c, str)
+                 and (c.strip().lower() in PLACEHOLDERS or any(m in c.lower() for m in MARKERS)))
         if ph:
-            out.append(f"- {name} / sheet '{ws.title}': {ph} placeholder cell(s) such as 'TBD' or 'Clause'")
-        if len(rows) >= 4:
-            ncol = max(len(r) for r in rows)
-            same = 0
-            for j in range(ncol):
-                vals = [r[j] for r in rows if j < len(r) and isinstance(r[j], (int, float)) and not isinstance(r[j], bool)]
-                if len(vals) == len(rows) and len(set(vals)) == 1 and vals[0] not in (0, 1):
-                    same += 1
-            if same:
-                out.append(f"- {name} / sheet '{ws.title}': {same} column(s) hold the same number in every row (provisional values?)")
+            out.append(f"- {name} / sheet '{ws.title}': {ph} cell(s) with placeholder or dummy text (e.g. 'TBD', 'DUMMY')")
 def docx_text(name, data):
     import re as _re
     try:
@@ -123,14 +161,17 @@ def docx_text(name, data):
     except Exception as e:
         out.append(f"- {name}: not a valid .docx ({e})"); return
     text = " ".join(_re.findall(r"<w:t[^>]*>([^<]*)</w:t>", xml))
-    if len(text) < 1500:
-        out.append(f"- {name}: only {len(text)} characters of text - a stub, not a finished document")
+    if len(text.strip()) < 200:  # V6: near-empty only; padding a document does not make it right
+        out.append(f"- {name}: nearly empty ({len(text)} characters of text)")
+    elif any(m in text.lower() for m in MARKERS):
+        out.append(f"- {name}: contains placeholder or dummy text")
 def csv_rows(name, data):
-    lines = [l for l in data.decode("utf-8", "replace").splitlines() if l.strip()]
-    if len(lines) < 4:
-        out.append(f"- {name}: only {max(len(lines) - 1, 0)} data row(s) - nearly empty")
-    if "register" in name.lower() and len(lines) - 1 < 10:
-        out.append(f"- {name}: a register with only {max(len(lines) - 1, 0)} row(s); file one row per requirement you applied")
+    text = data.decode("utf-8", "replace")
+    lines = [l for l in text.splitlines() if l.strip()]
+    if len(lines) < 2:
+        out.append(f"- {name}: header only, no data rows")
+    if any(m in text.lower() for m in MARKERS):
+        out.append(f"- {name}: contains placeholder or dummy text")
 def inspect(name, data):
     low = name.lower()
     if low.endswith((".xlsx", ".xlsm")): workbook(name, data)
@@ -173,6 +214,14 @@ if spec["paths"] and any(os.path.exists(p) for p in spec["paths"]):
     for n in spec["names"]:
         if n not in present and not is_input(n):
             out.append(f"- expected file not found among the deliverables: {n}")
+import re as _re2  # V6: scripts that fill deliverables with random numbers
+for py in glob.glob(f"{spec['workdir']}/**/*.py", recursive=True)[:200]:
+    try:
+        src = open(py, encoding="utf-8", errors="replace").read()
+    except OSError:
+        continue
+    if _re2.search(r"^\s*(import random|from random import|import numpy)", src, _re2.M) and _re2.search(r"\brandom\.|\brandint\(|\buniform\(", src):
+        out.append(f"- {py} uses random numbers: every value in a deliverable must come from the project documents or your own calculation")
 print("\n".join(out) if out else "OK")
 '''
 
@@ -182,6 +231,7 @@ async def check_deliverables(session, instruction):
   spec = {
       "paths": deliverable_paths(instruction),
       "names": expected_names(instruction),
+      "sheets": required_sheets(instruction),  # V6
       "workdir": session.workdir,
   }
   if not spec["paths"]:
@@ -204,15 +254,16 @@ def gate_message(problems, minutes_left):
       "Before you finish: the harness checked your deliverables and found these problems:\n"
       + "\n".join(problems)
       + (f"\n\nYou still have about {minutes_left} minutes." if minutes_left else "\n\nYou still have time.")
-      + " Do not stop yet. Fix the problems above, "
-      "starting with missing files and wrong locations; replace provisional or placeholder values with values "
-      "you compute from the project documents; fill empty sheets and sections; cite only documents and clauses "
-      "you have actually read. Rewrite the deliverable after each improvement, open it again to check it, and "
-      "only then reply with your summary."
+      + " Do not stop yet. Fix the real problems above, starting with missing files and wrong locations. "
+      "Do not pad text, add rows or change numbers just to satisfy a check: never invent, randomise or use a "
+      "dummy value - compute it from the project documents, or, if you cannot, leave it out and say so. "
+      "Then re-read the instruction's deliverable and format sections and check your files against each rule "
+      "literally (file names, required first lines and headings, sheet and column names, units). Run your "
+      "script, open the result to check it, and only then reply with your summary."
   )
 
 
-MAX_GATES = 8  # times the gate may send the model back in one run
+MAX_GATES = 4  # V6: was 8; repeated rejections pushed the model to game the checks
 GATE_MIN_LEFT_SEC = 900  # below 15 minutes left, accept "done" without checking
 
 
@@ -240,18 +291,61 @@ REGISTER_NOTE = (
 
 
 def register_note(instruction):
-  """V3: extra system-prompt text when the instruction asks for a register."""
-  return REGISTER_NOTE if re.search(r"\bregister\b", instruction or "", re.I) else ""
+  """V3: extra system-prompt text when the instruction asks for a register; V6: standing rules for all tasks."""
+  note = REGISTER_NOTE if re.search(r"\bregister\b", instruction or "", re.I) else ""
+  return note + WORK_RULES
+
+
+WORK_RULES = (  # V6
+    "\n\nRules for your deliverables: every value must come from the project documents or from your own "
+    "calculation on them - never invent, guess silently, randomise or use dummy values, and never pad text or "
+    "rows to look complete; a gap you report honestly scores better than a fabricated value. Follow the "
+    "instruction's format rules literally (exact file names, first lines, headings, sheet and column names). "
+    "After writing a script, run it and check its output before editing it again."
+)
+
+
+# V6 - edit-loop detector and random-number warning (called after each tool call)
+_loop = {"path": None, "count": 0}
+_RANDOM = re.compile(r"^\s*(import random|from random import)|\brandom\.(random|randint|uniform|choice)\(", re.M)
+
+
+def loop_note(fn):
+  """Returns text to append to a tool result, or ""."""
+  name = fn.get("name")
+  try:
+    args = json.loads(fn.get("arguments") or "{}")
+  except ValueError:
+    args = {}
+  if not isinstance(args, dict):
+    args = {}
+  note = ""
+  if name == "write_file":
+    path = args.get("path")
+    _loop["count"] = _loop["count"] + 1 if path == _loop["path"] else 1
+    _loop["path"] = path
+    if _loop["count"] >= 3:
+      note += (f"\n[harness] You have written {path} {_loop['count']} times in a row without running anything. "
+               "Run it now and read the output (or the error) before changing it again.")
+    if _RANDOM.search(str(args.get("content") or "")):
+      note += ("\n[harness] This file uses random numbers. Values in a deliverable must come from the project "
+               "documents or your own calculation; remove the random values.")
+  elif name == "bash":
+    _loop["path"], _loop["count"] = None, 0
+  return note
 KEEP_RECENT = 8
 _NOTE_TOOL = "\n[... older tool output removed to save context; run the tool again if you need it]"
 
 
-def compact(messages, model, keep=KEEP_RECENT):
+def compact(messages, model, keep=None):
   """Shortens old messages in place; returns how many were changed.
 
   Keeps the system prompt, the task and the newest `keep` messages. For Gemini
   and Claude, reasoning fields are left alone (they carry signatures).
   """
+  if keep is None:  # V6: keep fewer recent messages whole once the history is large
+    size = sum(len(json.dumps(m)) for m in messages)
+    keep = KEEP_RECENT if size < 240_000 else 4
   keep_reasoning = any(m in model.lower() for m in ("gemini", "claude"))
   changed = 0
   for m in messages[2:max(2, len(messages) - keep)]:
