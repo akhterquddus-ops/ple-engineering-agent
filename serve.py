@@ -311,6 +311,9 @@ async def solve(session):
   # head: the start of an answer cut off at the output limit
   nudges, head, waits = 0, "", iter(RETRY_WAITS)
   gates = 0  # V1: times the completion gate sent the model back
+  budget = harness.apply_budget(session)  # V7: optional TIME_BUDGET_MIN
+  if budget:
+    await session.log(f"V7 budget: {budget:g} minutes")
   while True:
     left = session.time_left()  # None when the task has no time limit
     wrap_up = left is not None and left < WRAP_UP_SEC

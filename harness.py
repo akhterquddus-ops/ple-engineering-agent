@@ -53,6 +53,11 @@ detector (the same file written three times without running anything) and a
 warning when a script uses random numbers. Compaction keeps fewer recent
 messages whole once the prompt is large.
 
+V7 - optional time budget. TIME_BUDGET_MIN (environment, e.g. set in
+submission.yaml `env:`) brings the session deadline forward, so the existing
+wrap-up, gate and compaction logic works to a shorter limit. Unset (default)
+changes nothing. Used for the score-vs-cost sweep.
+
 V3 - register discipline. Graders that score a requirements register only
 count a family when its governing clause is registered. When the instruction
 asks for a register, the model is reminded to file one row per requirement it
@@ -487,3 +492,17 @@ class MCPTools:
       half = MCP_RESULT_CHARS // 2
       text = f"{text[:half]}\n[... {len(text) - MCP_RESULT_CHARS} characters cut ...]\n{text[-half:]}"
     return f"error: {text}" if result.get("isError") else text
+
+
+def apply_budget(session):
+  """V7: cap the run at TIME_BUDGET_MIN minutes (if set) by moving the deadline forward."""
+  import time
+  try:
+    minutes = float(os.environ.get("TIME_BUDGET_MIN") or 0)
+  except ValueError:
+    minutes = 0
+  if minutes <= 0:
+    return None
+  cap = time.monotonic() + minutes * 60
+  session.deadline = cap if getattr(session, "deadline", None) is None else min(session.deadline, cap)
+  return minutes
