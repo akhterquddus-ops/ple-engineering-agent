@@ -58,6 +58,14 @@ submission.yaml `env:`) brings the session deadline forward, so the existing
 wrap-up, gate and compaction logic works to a shorter limit. Unset (default)
 changes nothing. Used for the score-vs-cost sweep.
 
+V8 - deliverable checkpoints. In a first look at 8 new tasks, 3 calculation
+tasks ended with no submission at all: the model was still exploring when time
+ran out, and the wrap-up only asks for a summary (tools off). At 30 % and 60 %
+of the time, and when about 15 % (at least 15 min) is left, the harness checks
+whether the deliverable paths the instruction names exist; if not, it tells the
+model to write a complete first version now and improve it in place. Each
+checkpoint fires once, and only when something is missing.
+
 V3 - register discipline. Graders that score a requirements register only
 count a family when its governing clause is registered. When the instruction
 asks for a register, the model is reminded to file one row per requirement it
@@ -506,3 +514,57 @@ def apply_budget(session):
   cap = time.monotonic() + minutes * 60
   session.deadline = cap if getattr(session, "deadline", None) is None else min(session.deadline, cap)
   return minutes
+
+
+class Checkpoints:
+  """V8: nudge the model to put a first complete deliverable on disk in time."""
+
+  STAGES = (0.30, 0.60)  # fractions of the total time used
+  FINAL_LEFT_FRACTION = 0.15
+  FINAL_LEFT_MIN_SEC = 900
+
+  def __init__(self, session):
+    import time
+    self.session = session
+    self.start = time.monotonic()
+    self.total = session.time_left()  # None when the task has no time limit
+    self.fired = set()
+
+  async def missing(self, instruction):
+    paths = deliverable_paths(instruction)
+    if not paths:
+      return []
+    cmd = "for p in " + " ".join(shlex.quote(p) for p in paths) + '; do [ -e "$p" ] || echo "$p"; done'
+    try:
+      result = await self.session.exec(cmd)
+    except Exception:  # a checkpoint must never break the run
+      return []
+    return [l for l in (result.get("output") or "").splitlines() if l.strip()][:5]
+
+  async def note(self, instruction, left):
+    """Returns a message for the model, or None."""
+    if not self.total or left is None:
+      return None
+    used = 1 - left / self.total
+    stage = None
+    for f in self.STAGES:
+      if used >= f and f not in self.fired:
+        stage = f
+    final = left <= max(self.FINAL_LEFT_MIN_SEC, self.FINAL_LEFT_FRACTION * self.total)
+    if final and "final" not in self.fired:
+      stage = "final"
+    if stage is None:
+      return None
+    self.fired.add(stage)
+    if stage == "final":
+      self.fired.update(self.STAGES)
+    gone = await self.missing(instruction)
+    if not gone:
+      return None
+    minutes = int(left // 60)
+    head = (f"[harness] About {minutes} minutes are left" if stage == "final"
+            else f"[harness] Checkpoint: {int(stage * 100)} % of your time is used")
+    return (head + " and the deliverable is not on disk yet: " + ", ".join(gone) + ". "
+            "Write a complete first version now - every required file, at the exact path and in the required format - "
+            "from what you have already worked out. Where a value is not yet known, leave it out and say so; "
+            "never invent one. Then keep improving the files in place.")

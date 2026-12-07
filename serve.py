@@ -314,11 +314,17 @@ async def solve(session):
   budget = harness.apply_budget(session)  # V7: optional TIME_BUDGET_MIN
   if budget:
     await session.log(f"V7 budget: {budget:g} minutes")
+  checkpoints = harness.Checkpoints(session)  # V8: deliverable checkpoints
   while True:
     left = session.time_left()  # None when the task has no time limit
     wrap_up = left is not None and left < WRAP_UP_SEC
     if wrap_up and messages[-1:] != [WRAP_UP]:  # asked once, also on a retry
       messages.append(dict(WRAP_UP))
+    elif not wrap_up:  # V8: deliverable checkpoints
+      note = await checkpoints.note(session.instruction, left)
+      if note:
+        messages.append({"role": "user", "content": note})
+        await session.log("V8 checkpoint: " + note[:160])
     try:  # a call still running when the wrap-up starts is stopped
       reply = await asyncio.wait_for(
           client.chat.completions.create(
