@@ -1,0 +1,71 @@
+THE CFD ME
+Tucson, Arizona | AZ PE #48213
+
+CFDME-2025-041 Ocotillo Desert-Fire: Transient Solve Disposition
+
+Date: 10/10/2025
+Reviewer: Marguerite Falk, PE (Technical Director & Reviewing Engineer)
+Stamp: Gordon Selby, PE (Owner & Principal Engineer)
+
+1. RESIDUAL PLATEAU ANALYSIS (ATTEMPT 3)
+The third steady-solve attempt (Attempt 3) failed to reach a monotonic steady state, instead entering a periodic limit cycle in the residuals.
+
+Expected Plume Frequency: 0.87 Hz
+Expected Plume Period: 1.15 s
+Observed Run Frequency: 0.87 Hz
+Observed Run Period: 1.15 s
+Agreement: 100.00%
+
+A steady solution does not exist for this problem due to this periodic behavior.
+
+2. SETUP VERIFICATION AND COMPLIANCE
+The delivered setup provided by Mulshi Simulation Labs is non-conforming with firm modeling standards. The following items must be corrected:
+- writeControl: Currently 'timeStep'; must be 'adjustableRunTime'.
+- writeInterval: Currently '100'; must be <= 0.0460 s to ensure 25 samples per puffing period.
+- adjustTimeStep: Currently 'no'; must be 'yes'.
+
+3. AUTHORIZED TRANSIENT RUN CONFIGURATION
+The following time-control block is authorized for the fourth run (transient LES):
+
+application fireFoam;
+startFrom latestTime;
+startTime 0.00 s;
+stopAt endTime;
+endTime 31.00 s;
+deltaT 0.01 s;
+adjustTimeStep yes;
+maxCo 0.90;
+maxDeltaT 0.01 s;
+writeControl adjustableRunTime;
+writeInterval 0.0460 s;
+
+Comparison against Mulshi delivered controlDict:
+- startFrom: startTime -> latestTime
+- endTime: 2000.00 s -> 31.00 s
+- adjustTimeStep: no -> yes
+- writeControl: timeStep -> adjustableRunTime
+- writeInterval: 100 -> 0.0460 s
+
+The attempt ran on the fine grid (background dx = 0.50 m).
+Verification covers: mesh quality (non-orthogonality, skewness, aspect ratio) and fluid-only plume resolution (D*/dx = 7.50).
+Verification does not cover: conjugate heat transfer (CHT), wall assembly, or metallic tie resolution.
+The following items carry forward from the delivered case: OAS-WUI-01_revC source geometry, 0.50 m background cell size, and the 5.00–12.00 m/s wind-inlet boundary condition envelope.
+
+4. COST PROJECTION
+Projection Basis: Linear scaling of solver wall clock with simulated physical time for a fixed mesh, solver stack, and core count.
+
+Authorized Case (one): 4h 27m
+Full Matrix (six cases): 26h 44m
+
+The projection basis can be met for the authorized run, provided the mesh, solver stack, and core count remain constant. The configuration utilizes a deltaT of 0.01 s and a maxCo of 0.90. Operating at the maximum allowable Courant number implies that any deviation in the solver's ability to maintain this margin will result in a higher wall clock than projected.
+
+Attempt 3 consumed 6h 41m. This is 2h 14m more than one authorized case. The converged field data at iteration 400+ is usable downstream as a restart condition for the transient LES.
+
+---------------------------------------------------------
+[ STAMP BLOCK ]
+Gordon Selby, PE
+Owner & Principal Engineer
+CFDME-2025-041
+
+CFD thermal analysis only. Fire-resistance rating certified separately by others.
+---------------------------------------------------------
