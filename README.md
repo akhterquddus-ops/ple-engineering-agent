@@ -18,7 +18,7 @@ task's own instruction.
 - **Objective completion gate (V1, rebuilt in V6):** before accepting "done", the deliverables are inspected in the task container for objective defects only.
 - **Standing rules and loop detector (V6):** never invent, randomise or pad values; follow the instruction's format literally; a file rewritten three times without being run triggers a note.
 
-Development setup: **Gemma 4 26B A4B** (`google-cloud/gemma-4-26b` in `submission.yaml`), run locally as a
+Development setup: **Gemma 4 26B A4B** (local development model; `submission.yaml` targets `google-cloud/gemini-4-neon` for Stage 2, not yet tested live), run locally as a
 4-bit GGUF (Q4_K_M) with llama.cpp on an RTX 4060 Laptop GPU (8 GB) + 32 GB RAM, expert weights on the CPU
 (`--n-cpu-moe`), 128k-token context, behind the kit's LiteLLM proxy.
 
